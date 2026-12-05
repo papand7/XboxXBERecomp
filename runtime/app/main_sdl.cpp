@@ -529,9 +529,29 @@ std::vector<const char*> VulkanInstanceExtensions() {
 }
 
 bool CreateVulkanSurface(void* instance, void* surface) {
-    if (SDL_Vulkan_CreateSurface(g_window, static_cast<VkInstance>(instance), nullptr, static_cast<VkSurfaceKHR*>(surface)))
-        return true;
-    LOGE("vulkan: no surface for the window: %s", SDL_GetError());
+    struct Request {
+        VkInstance instance;
+        VkSurfaceKHR* surface;
+        bool made = false;
+        std::string error;
+    } r{static_cast<VkInstance>(instance), static_cast<VkSurfaceKHR*>(surface)};
+    auto make = [](void* p) {
+        auto* r = static_cast<Request*>(p);
+        r->made = SDL_Vulkan_CreateSurface(g_window, r->instance, nullptr, r->surface);
+        if (!r->made) r->error = SDL_GetError();
+    };
+#ifdef __APPLE__
+    // macOS: SDL makes the surface's Metal view (an NSView added to the window) on the calling thread, and AppKit
+    // wants views made on the main thread. Made from the render thread, macOS 27 never shows the view: the frames
+    // are drawn and presented, the window stays black (issues #4, #10). Made on the main thread, as SDL's own
+    // window calls are; this thread waits (the main thread runs it at its next event pump, at once if it is the
+    // main thread).
+    if (!SDL_RunOnMainThread(make, &r, true)) r.error = SDL_GetError();
+#else
+    make(&r);
+#endif
+    if (r.made) return true;
+    LOGE("vulkan: no surface for the window: %s", r.error.c_str());
     return false;
 }
 
