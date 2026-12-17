@@ -528,11 +528,40 @@ std::vector<const char*> VulkanInstanceExtensions() {
     return names ? std::vector<const char*>(names, names + count) : std::vector<const char*>{};
 }
 
-bool CreateVulkanSurface(void* instance, void* surface) {
+namespace {
+bool MakeVulkanSurface(void* instance, void* surface) {
     if (SDL_Vulkan_CreateSurface(g_window, static_cast<VkInstance>(instance), nullptr, static_cast<VkSurfaceKHR*>(surface)))
         return true;
     LOGE("vulkan: no surface for the window: %s", SDL_GetError());
     return false;
+}
+}  // namespace
+
+bool CreateVulkanSurface(void* instance, void* surface) {
+#ifdef __APPLE__
+    // macOS: SDL makes the window's Metal view and layer here, and AppKit only allows that on the main thread (macOS 27
+    // gives a black window otherwise). The renderer calls from its own thread, so the main thread does the work while
+    // this thread waits: the main loop pumps events, which also runs SDL_RunOnMainThread's calls.
+    if (!SDL_IsMainThread()) {
+        struct Job {
+            void* instance;
+            void* surface;
+            bool ok;
+        } job{instance, surface, false};
+        const bool queued = SDL_RunOnMainThread(
+            [](void* p) {
+                auto* j = static_cast<Job*>(p);
+                j->ok = MakeVulkanSurface(j->instance, j->surface);
+            },
+            &job, true);
+        if (!queued) {
+            LOGE("vulkan: the main thread could not make the window's surface: %s", SDL_GetError());
+            return false;
+        }
+        return job.ok;
+    }
+#endif
+    return MakeVulkanSurface(instance, surface);
 }
 
 void* VulkanGetInstanceProcAddr() { return reinterpret_cast<void*>(SDL_Vulkan_GetVkGetInstanceProcAddr()); }
